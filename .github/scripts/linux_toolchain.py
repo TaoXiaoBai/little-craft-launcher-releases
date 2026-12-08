@@ -14,13 +14,13 @@ from release_support import QT_SOURCE_ARCHIVES, WAYLAND_SOURCE_ARCHIVE
 TOOL_ASSETS = {
     "linuxdeploy-x86_64.AppImage": (
         "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage",
-        19855864, "df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5"),
+        19851768, "36afdc02a991409fc418c110ecc23b1d0e89b792b437551d64a165c585efb0a1"),
     "linuxdeploy-plugin-qt-x86_64.AppImage": (
         "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage",
         12704248, "cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617"),
     "linuxdeploy-plugin-appimage-x86_64.AppImage": (
         "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage",
-        16488952, "49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e"),
+        16529912, "31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098"),
     "runtime-x86_64": (
         "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64",
         944632, "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46"),
