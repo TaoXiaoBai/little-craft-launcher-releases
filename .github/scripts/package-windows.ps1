@@ -197,6 +197,46 @@ foreach ($dll in @('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll
 foreach ($required in @('mclauncher-qt.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Network.dll', 'Qt6Qml.dll', 'Qt6Quick.dll', 'platforms/qwindows.dll', 'imageformats/qwebp.dll')) {
     $null = Ordinary (Join-Path $payload $required)
 }
+# windeployqt copies whole SDK module trees. The application fixes the Basic
+# style and never loads Qt's own translations or QML debugging, so the other
+# styles and these files can never be loaded. Nothing
+# that stays links against anything removed here.
+$UnusedRuntimeEntries = @(
+    'qml/QtQuick/Controls/FluentWinUI3', 'qml/QtQuick/Controls/Fusion', 'qml/QtQuick/Controls/Imagine',
+    'qml/QtQuick/Controls/Material', 'qml/QtQuick/Controls/Universal', 'qml/QtQuick/Controls/Windows',
+    'qml/QtQuick/Controls/designer', 'qml/QtQuick/NativeStyle',
+    'qml/QtQuick/Dialogs/quickimpl/qml/+Fusion', 'qml/QtQuick/Dialogs/quickimpl/qml/+Imagine',
+    'qml/QtQuick/Dialogs/quickimpl/qml/+Material', 'qml/QtQuick/Dialogs/quickimpl/qml/+Universal',
+    'qml/QtQuick/LocalStorage', 'qml/QtQuick/Particles', 'qml/QtQuick/VectorImage', 'qml/QtQml/XmlListModel',
+    'Qt6QuickControls2FluentWinUI3StyleImpl.dll', 'Qt6QuickControls2Fusion.dll', 'Qt6QuickControls2FusionStyleImpl.dll',
+    'Qt6QuickControls2Imagine.dll', 'Qt6QuickControls2ImagineStyleImpl.dll', 'Qt6QuickControls2Material.dll',
+    'Qt6QuickControls2MaterialStyleImpl.dll', 'Qt6QuickControls2Universal.dll', 'Qt6QuickControls2UniversalStyleImpl.dll',
+    'Qt6QuickControls2WindowsStyleImpl.dll',
+    'translations', 'qmltooling'
+)
+function RemoveUnusedRuntime([string]$RuntimeDirectory) {
+    $runtimeRoot = Ordinary $RuntimeDirectory $true
+    foreach ($entry in $UnusedRuntimeEntries) {
+        $path = Join-Path $runtimeRoot $entry
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        $directory = (Get-Item -LiteralPath $path -Force).PSIsContainer
+        $null = Ordinary $path $directory
+        if ($directory) {
+            foreach ($item in Get-ChildItem -LiteralPath $path -Recurse -Force) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'A linked runtime entry cannot be removed safely.' }
+            }
+            Remove-Item -LiteralPath $path -Recurse -Force
+        } else {
+            [IO.File]::Delete($path)
+        }
+    }
+    foreach ($required in @('qml/QtQuick/Controls/Basic/qmldir', 'qml/QtQuick/Controls/impl/qmldir', 'Qt6QuickControls2Basic.dll',
+                            'Qt6QuickControls2BasicStyleImpl.dll', 'qml/QtQuick/Dialogs/qmldir')) {
+        $null = Ordinary (Join-Path $runtimeRoot $required)
+    }
+}
+RemoveUnusedRuntime $payload
+
 # Only Qt's public SDK may supply loose QML/JS modules. Application resources
 # stay inside the binary; a relative application import must not become an
 # unintended loose source file in the distributable.
