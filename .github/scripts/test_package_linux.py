@@ -2,6 +2,7 @@
 """Pure fixtures for the Linux AppDir packager; no downloads, Qt or GUI needed."""
 
 import argparse
+import hashlib
 import importlib.util
 import io
 import json
@@ -19,6 +20,10 @@ SPEC = importlib.util.spec_from_file_location("package_linux", SCRIPT_ROOT / "pa
 PACKAGE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PACKAGE)
 TAG = "v1.0.0-pre.5"
+ICU_TRIM = {"originalDataSha256": "0" * 64,
+            "trimmedDataSha256": hashlib.sha256(b"trimmed ICU data").hexdigest(),
+            "keptLanguages": ["root", "en", "zh"], "collation": "all languages",
+            "keptItems": 1, "removedItems": 1}
 ELF = b"\x7fELF" + b"synthetic-runtime" * 4
 
 
@@ -71,6 +76,7 @@ class Fixture:
         self.commands = []
         self.packaged_files = {}
         self.fail_output = False
+        self.packaged_icu_data = b"trimmed ICU data"
 
     def run(self, command, **kwargs):
         command = [str(item) for item in command]
@@ -115,9 +121,13 @@ class Fixture:
              mock.patch.object(PACKAGE, "system_library_paths", return_value={
                  "libssl.so.3": Path("/usr/lib/x86_64-linux-gnu/libssl.so.3"),
                  "libcrypto.so.3": Path("/usr/lib/x86_64-linux-gnu/libcrypto.so.3"),
-             }), mock.patch.object(PACKAGE, "copy_system_legal_material"):
+             }), mock.patch.object(PACKAGE, "copy_system_legal_material"), \
+             mock.patch.object(PACKAGE.trim_icu_data, "trim_bundled_icu", return_value=ICU_TRIM) as trim, \
+             mock.patch.object(PACKAGE.trim_icu_data, "data_blob", return_value=self.packaged_icu_data):
             result = PACKAGE.package(self.arguments)
             verify.assert_called_once_with(self.tools)
+            trim.assert_called_once()
+            assert trim.call_args.args[0].name == "lib"
             return result
 
 
@@ -277,6 +287,22 @@ class PackageLinuxTests(unittest.TestCase):
             self.assertEqual(output["env"]["LDAI_NO_APPSTREAM"], "1")
             self.assertEqual(output["env"]["APPIMAGE_EXTRACT_AND_RUN"], "1")
             self.assertTrue(any(cmd[1:3] == ["--set-rpath", "$ORIGIN/../lib"] for cmd, _ in fixture.commands))
+
+    def test_icu_data_is_trimmed_and_recorded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(Path(directory))
+            fixture.pack()
+            record = json.loads(fixture.packaged_files["licenses/ICU/runtime-inputs.json"])
+            self.assertEqual(record["dataTrim"], ICU_TRIM)
+            self.assertIn(b"sorting rules for every language", fixture.packaged_files["DYNAMIC-RUNTIME.txt"])
+
+    def test_untrimmed_icu_data_never_ships(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(Path(directory))
+            fixture.packaged_icu_data = b"full ICU data"
+            with self.assertRaisesRegex(ValueError, "not the trimmed data"):
+                fixture.pack()
+            self.assertEqual(list(fixture.output.iterdir()), [])
 
     def test_failed_output_never_publishes_partial_asset(self):
         with tempfile.TemporaryDirectory() as directory:
