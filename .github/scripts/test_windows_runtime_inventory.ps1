@@ -9,10 +9,13 @@ $tokens = $null; $parseErrors = $null
 $packageScript = Join-Path $PSScriptRoot 'package-windows.ps1'
 $ast = [Management.Automation.Language.Parser]::ParseFile($packageScript, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw 'The Windows packaging script did not parse.' }
-$required = @('Ordinary', 'Relative', 'Hash', 'CMakePath', 'NewText', 'AssertPublicQmlFiles', 'Inventory', 'WriteRuntimeMetadata')
+$required = @('Ordinary', 'Relative', 'Hash', 'CMakePath', 'NewText', 'AssertPublicQmlFiles', 'Inventory', 'WriteRuntimeMetadata', 'RemoveUnusedRuntime')
 $functions = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -cin $required }, $true))
 if ($functions.Count -ne $required.Count) { throw 'The packaging test helpers are incomplete.' }
 foreach ($function in $functions) { Invoke-Expression $function.Extent.Text }
+$unusedList = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -ceq '$UnusedRuntimeEntries' }, $true))
+if ($unusedList.Count -ne 1) { throw 'The unused runtime list is missing.' }
+Invoke-Expression $unusedList[0].Extent.Text
 
 $script:checks = 0
 function Check([bool]$Condition, [string]$Message) {
@@ -95,6 +98,26 @@ try {
         [IO.File]::Delete($sdkLink)
         Put $sdkLink 'public SDK helper.js'
     }
+
+    # Only the listed unused styles and files go; the Basic style stays.
+    $pruned = Join-Path $root 'pruned-runtime'
+    foreach ($name in @('qml/QtQuick/Controls/Basic/qmldir', 'qml/QtQuick/Controls/impl/qmldir', 'Qt6QuickControls2Basic.dll',
+                        'Qt6QuickControls2BasicStyleImpl.dll', 'qml/QtQuick/Dialogs/qmldir', 'qml/QtQuick/Dialogs/quickimpl/qml/FileDialog.qml',
+                        'imageformats/qwebp.dll', 'imageformats/qjpeg.dll', 'qml/QtQuick/Controls/Material/Button.qml',
+                        'qml/QtQuick/Controls/FluentWinUI3/Config.qml', 'qml/QtQuick/Dialogs/quickimpl/qml/+Material/FileDialog.qml',
+                        'Qt6QuickControls2Material.dll', 'translations/qt_de.qm', 'qmltooling/qmldbg_tcp.dll', 'imageformats/qtiff.dll')) {
+        Put (Join-Path $pruned $name) 'fixture'
+    }
+    RemoveUnusedRuntime $pruned
+    foreach ($kept in @('qml/QtQuick/Controls/Basic/qmldir', 'qml/QtQuick/Dialogs/quickimpl/qml/FileDialog.qml', 'imageformats/qwebp.dll', 'imageformats/qjpeg.dll', 'imageformats/qtiff.dll')) {
+        Check (Test-Path -LiteralPath (Join-Path $pruned $kept) -PathType Leaf) ('A used runtime file was removed: ' + $kept)
+    }
+    foreach ($gone in @('qml/QtQuick/Controls/Material', 'qml/QtQuick/Controls/FluentWinUI3', 'qml/QtQuick/Dialogs/quickimpl/qml/+Material',
+                        'Qt6QuickControls2Material.dll', 'translations', 'qmltooling')) {
+        Check (-not (Test-Path -LiteralPath (Join-Path $pruned $gone))) ('An unused runtime entry stayed: ' + $gone)
+    }
+    [IO.File]::Delete((Join-Path $pruned 'Qt6QuickControls2Basic.dll'))
+    Reject { RemoveUnusedRuntime $pruned } 'A runtime without the Basic style was accepted.'
 
     $before = @(Get-ChildItem -LiteralPath $runtime -Recurse -File)
     $records = @(WriteRuntimeMetadata $runtime 'v1.0.0-pre.999')
