@@ -24,6 +24,7 @@ ICU_TRIM = {"originalDataSha256": "0" * 64,
             "trimmedDataSha256": hashlib.sha256(b"trimmed ICU data").hexdigest(),
             "keptLanguages": ["root", "en", "zh"], "collation": "all languages",
             "keptItems": 1, "removedItems": 1}
+STYLE_LIBRARIES = ("QuickControls2Basic", "QuickControls2BasicStyleImpl", "QuickControls2Material")
 ELF = b"\x7fELF" + b"synthetic-runtime" * 4
 
 
@@ -51,15 +52,21 @@ class Fixture:
             put(self.qt / f"lib/libQt6{library}.so.6", ELF)
         for unused in ("PrintSupport", "Sql", "OpenGLWidgets"):
             put(self.qt / f"lib/libQt6{unused}.so.6", ELF)
+        for style in STYLE_LIBRARIES:
+            put(self.qt / f"lib/libQt6{style}.so.6", ELF)
         put(self.qt / "qml/QtQuick/LocalStorage/qmldir", b"module QtQuick.LocalStorage\n")
         put(self.qt / "lib/libicuuc.so.73.2", ELF)
         (self.qt / "lib/libicuuc.so.73").symlink_to("libicuuc.so.73.2")
         for plugin in (*PACKAGE.PLATFORM_PLUGINS, "libqoffscreen.so"):
             put(self.qt / "plugins/platforms" / plugin, ELF)
         put(self.qt / "plugins/imageformats/libqwebp.so", ELF)
-        for module in ("QtQuick", "QtQuick/Controls", "QtQuick/Dialogs", "QtQuick/Layouts", "QtQuick/Templates"):
+        for module in ("QtQuick", "QtQuick/Controls", "QtQuick/Dialogs", "QtQuick/Layouts", "QtQuick/Templates",
+                       "QtQuick/Controls/Basic", "QtQuick/Controls/impl", "QtQuick/Controls/Material",
+                       "QtQuick/Controls/FluentWinUI3", "QtQuick/NativeStyle"):
             put(self.qt / "qml" / module / "qmldir", f"module {module.replace('/', '.')}\n".encode())
         put(self.qt / "qml/QtQuick/Controls/Button.qml", b"import QtQuick\nItem {}\n")
+        put(self.qt / "qml/QtQuick/Controls/Material/Button.qml", b"import QtQuick\nItem {}\n")
+        put(self.qt / "plugins/imageformats/libqtiff.so", ELF)
         for module in PACKAGE.QT_MODULES:
             base = self.source / "qt-native/.tools/Qt/6.8.3/Src" / module
             put(base / ".cmake.conf", b'set(QT_REPO_MODULE_VERSION "6.8.3")\n')
@@ -77,6 +84,7 @@ class Fixture:
         self.packaged_files = {}
         self.fail_output = False
         self.packaged_icu_data = b"trimmed ICU data"
+        self.needed = {}
 
     def run(self, command, **kwargs):
         command = [str(item) for item in command]
@@ -84,6 +92,9 @@ class Fixture:
         stdout = ""
         if command[0] == str(self.qt / "bin/qmake"):
             stdout = "6.8.3\n"
+        elif command[:2] == ["readelf", "--dynamic"]:
+            stdout = "".join(f" 0x1 (NEEDED) Shared library: [{name}]\n"
+                             for name in self.needed.get(Path(command[2]).name, ()))
         elif command[:2] == ["/fixture/patchelf", "--print-rpath"]:
             stdout = "$ORIGIN/../lib\n"
         elif command[0] == str(self.tools / PACKAGE.TOOL_NAMES[0]):
@@ -95,7 +106,7 @@ class Fixture:
                 shutil.copyfile(icon, stage / icon.name)
                 # Simulate linuxdeploy's NEEDED closure and QML scanner output;
                 # unreferenced SDK modules remain outside the AppDir.
-                for library in ("Core", "Gui", "Network", "DBus", "Qml", "Quick", "QuickControls2"):
+                for library in ("Core", "Gui", "Network", "DBus", "Qml", "Quick", "QuickControls2", *STYLE_LIBRARIES):
                     PACKAGE.copy_file(self.qt / f"lib/libQt6{library}.so.6",
                                       stage / f"usr/lib/libQt6{library}.so.6")
                 PACKAGE.copy_file(self.qt / "lib/libicuuc.so.73.2", stage / "usr/lib/libicuuc.so.73.2")
@@ -267,6 +278,16 @@ class PackageLinuxTests(unittest.TestCase):
             for unused in ("PrintSupport", "Sql", "OpenGLWidgets"):
                 self.assertNotIn(f"usr/lib/libQt6{unused}.so.6", files)
             self.assertNotIn("usr/qml/QtQuick/LocalStorage/qmldir", files)
+            # Unused styles never ship; the Basic style the application uses does.
+            for unused in ("usr/lib/libQt6QuickControls2Material.so.6", "usr/qml/QtQuick/Controls/Material/qmldir",
+                           "usr/qml/QtQuick/Controls/Material/Button.qml", "usr/qml/QtQuick/Controls/FluentWinUI3/qmldir",
+                           "usr/qml/QtQuick/NativeStyle/qmldir"):
+                self.assertNotIn(unused, files)
+            for kept in ("usr/lib/libQt6QuickControls2Basic.so.6", "usr/lib/libQt6QuickControls2BasicStyleImpl.so.6",
+                         "usr/qml/QtQuick/Controls/Basic/qmldir", "usr/qml/QtQuick/Controls/impl/qmldir",
+                         "usr/qml/QtQuick/Controls/Button.qml", "usr/plugins/imageformats/libqwebp.so",
+                         "usr/plugins/imageformats/libqtiff.so"):
+                self.assertIn(kept, files)
             self.assertIn("licenses/Qt/qtwayland/LICENSES/LGPL-3.0-only.txt", files)
             self.assertIn("SUPPORTING_MATERIALS.zip", files)
             self.assertEqual(json.loads(files["runtime-manifest.json"]), {
@@ -303,6 +324,34 @@ class PackageLinuxTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not the trimmed data"):
                 fixture.pack()
             self.assertEqual(list(fixture.output.iterdir()), [])
+
+    def test_unused_runtime_removal_rejects_a_kept_library_that_needs_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(Path(directory))
+            fixture.needed = {"libQt6QuickControls2.so.6": ("libQt6QuickControls2Material.so.6",)}
+            with self.assertRaisesRegex(ValueError, "links against a removed unused one"):
+                fixture.pack()
+            self.assertEqual(list(fixture.output.iterdir()), [])
+
+    def test_unused_runtime_removal_requires_the_basic_style(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(Path(directory))
+            (fixture.qt / "lib/libQt6QuickControls2Basic.so.6").unlink()
+            original = fixture.run
+
+            def run_without_basic(command, **kwargs):
+                if str(command[0]) == str(fixture.tools / PACKAGE.TOOL_NAMES[0]) and "--plugin" in command:
+                    put(fixture.qt / "lib/libQt6QuickControls2Basic.so.6", ELF)
+                    try:
+                        return original(command, **kwargs)
+                    finally:
+                        stage = Path(command[command.index("--appdir") + 1])
+                        (stage / "usr/lib/libQt6QuickControls2Basic.so.6").unlink()
+                return original(command, **kwargs)
+
+            fixture.run = run_without_basic
+            with self.assertRaisesRegex(ValueError, "Basic style runtime"):
+                fixture.pack()
 
     def test_failed_output_never_publishes_partial_asset(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -35,6 +35,22 @@ PLUGIN_GROUPS = (
     "networkinformation", "xcbglintegrations",
     "wayland-decoration-client", "wayland-graphics-integration-client", "wayland-shell-integration",
 )
+# linuxdeploy-plugin-qt copies whole SDK module trees. The application fixes
+# the Basic style, so the other styles (and modules nothing imports) can never
+# be loaded; nothing that stays links against anything removed here.
+UNUSED_RUNTIME_DIRECTORIES = tuple(
+    [f"usr/qml/QtQuick/Controls/{name}" for name in
+     ("FluentWinUI3", "Fusion", "Imagine", "Material", "Universal", "Windows", "designer")]
+    + [f"usr/qml/QtQuick/Dialogs/quickimpl/qml/+{name}" for name in ("Fusion", "Imagine", "Material", "Universal")]
+    + [f"usr/qml/QtQuick/{name}" for name in ("NativeStyle", "LocalStorage", "Particles", "VectorImage")]
+    + ["usr/qml/QtQml/XmlListModel"])
+UNUSED_RUNTIME_FILES = tuple(
+    [f"usr/lib/libQt6{name}.so.6" for name in (
+        "QuickControls2FluentWinUI3StyleImpl", "QuickControls2Fusion", "QuickControls2FusionStyleImpl",
+        "QuickControls2Imagine", "QuickControls2ImagineStyleImpl", "QuickControls2Material",
+        "QuickControls2MaterialStyleImpl", "QuickControls2Universal", "QuickControls2UniversalStyleImpl",
+        "QuickControls2WindowsStyleImpl", "QuickParticles", "QmlLocalStorage", "Sql",
+        "QuickVectorImage", "QuickVectorImageGenerator", "QmlXmlListModel")])
 DEVELOPMENT_SUFFIXES = {".a", ".o", ".obj", ".h", ".hpp", ".c", ".cpp", ".cmake", ".pri", ".prl", ".pro", ".debug", ".pdb"}
 
 
@@ -113,6 +129,46 @@ def copy_runtime(qt_root: Path, stage: Path) -> None:
             "The Qt WebP image plugin is missing from the SDK.")
     require((qt_root / "qml").is_dir() and not (qt_root / "qml").is_symlink(),
             "The Qt QML runtime modules are missing from the SDK.")
+
+
+def elf_needed(path: Path) -> list[str]:
+    dynamic = subprocess.run(["readelf", "--dynamic", str(path)], check=True, capture_output=True, text=True)
+    return re.findall(r"\(NEEDED\).*?\[([^]\n]+)\]", dynamic.stdout)
+
+
+def remove_unused_runtime(stage: Path) -> None:
+    """Drop SDK files the application can never load, then prove nothing kept needs them."""
+    removed = set()
+    for relative in UNUSED_RUNTIME_DIRECTORIES:
+        directory = stage / relative
+        if not directory.exists() and not directory.is_symlink():
+            continue
+        require(directory.is_dir() and not directory.is_symlink(), "An unused runtime directory is linked.")
+        for path in directory.rglob("*"):
+            require(not path.is_symlink() or path.resolve(strict=True).is_relative_to(directory),
+                    "An unused runtime directory links outside itself.")
+            removed.add(path.name)
+        shutil.rmtree(directory)
+    for relative in UNUSED_RUNTIME_FILES:
+        path = stage / relative
+        if path.is_symlink() or path.exists():
+            require(path.is_symlink() or path.is_file(), "An unused runtime entry is not a file.")
+            removed.add(path.name)
+            path.unlink()
+    for path in stage.rglob("*"):
+        if path.is_symlink():
+            require(path.exists(), "Removing unused runtime files left a dangling link.")
+            continue
+        if not path.is_file():
+            continue
+        with path.open("rb") as handle:
+            if handle.read(4) != b"\x7fELF":
+                continue
+        require(not removed.intersection(elf_needed(path)),
+                "A kept runtime library links against a removed unused one.")
+    for required in ("usr/qml/QtQuick/Controls/Basic/qmldir", "usr/qml/QtQuick/Controls/impl/qmldir",
+                     "usr/lib/libQt6QuickControls2Basic.so.6", "usr/lib/libQt6QuickControls2BasicStyleImpl.so.6"):
+        require((stage / required).is_file(), "The Basic style runtime was not deployed.")
 
 
 def require_deployed_runtime(stage: Path) -> None:
@@ -378,6 +434,7 @@ def deploy_appdir(stage: Path, scratch: Path, source_root: Path, qt_root: Path,
                              check=True, capture_output=True, text=True)
     require(runpath.stdout.strip() == "$ORIGIN/../lib", "The application RUNPATH is not relocatable.")
     require_deployed_runtime(stage)
+    remove_unused_runtime(stage)
     require(any(stage.glob("*.desktop")) and (stage / "mclauncher.png").is_file(),
             "The AppDir desktop entry or icon is missing.")
     return environment
