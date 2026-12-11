@@ -16,6 +16,7 @@ import traceback
 import zipfile
 
 from linux_toolchain import verify_tools
+import trim_icu_data
 
 
 QT_VERSION = "6.8.3"
@@ -318,7 +319,9 @@ def write_documentation(stage: Path, tag: str) -> None:
         "The full LGPLv3/GPLv3 and third-party texts collected from the matching official\n"
         "Qt modules are in licenses/Qt/. miniz, the unchanged Koring wallpaper, Roboto and\n"
         "Material Symbols notices and license texts are under their licenses/ folders.\n"
-        "The bundled ICU 73.2 runtime is covered by licenses/ICU/LICENSE.txt.\n"
+        "The bundled ICU 73.2 runtime is covered by licenses/ICU/LICENSE.txt. Its data\n"
+        "library is rebuilt from the same ICU data with sorting rules for every language\n"
+        "and other per-language data for Chinese and English only (licenses/ICU/).\n"
         "linuxdeploy also collects redistributable runtime dependencies. System glibc,\n"
         "graphics drivers and desktop services remain supplied by the operating system.\n\n"
         "SUPPORTING_MATERIALS.zip contains these dependency notices and this replacement\n"
@@ -571,13 +574,14 @@ def package(args: argparse.Namespace) -> Path:
         environment = deploy_appdir(stage, scratch_root, source_root, qt_root, tool_dir, strip, patchelf)
         copy_legal_material(source_root, stage)
         icu_inputs = verify_deployed_icu(stage, qt_root)
+        icu_data = trim_icu_data.trim_bundled_icu(stage / "usr/lib")
         icu_license = Path(__file__).resolve().parent / "licenses/ICU-73.2-LICENSE.txt"
         require(hashlib.sha256(icu_license.read_bytes()).hexdigest() ==
                 "f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416",
                 "The ICU 73.2 license text did not match its fixed source.")
         copy_file(icu_license, stage / "licenses/ICU/LICENSE.txt")
         (stage / "licenses/ICU/runtime-inputs.json").write_text(
-            json.dumps({"schema": 1, "version": "73.2", "inputs": icu_inputs}, indent=2) + "\n",
+            json.dumps({"schema": 2, "version": "73.2", "inputs": icu_inputs, "dataTrim": icu_data}, indent=2) + "\n",
             encoding="utf-8")
         copy_system_legal_material(stage, qt_root)
         write_documentation(stage, args.tag)
@@ -602,6 +606,8 @@ def package(args: argparse.Namespace) -> Path:
         require((stage / "AppRun").read_bytes() == custom_apprun.read_bytes(),
                 "The isolated AppRun was unexpectedly replaced.")
         validate_stage(stage, qt_root)
+        require(hashlib.sha256(trim_icu_data.data_blob(stage / "usr/lib" / trim_icu_data.DATA_LIBRARY)).hexdigest()
+                == icu_data["trimmedDataSha256"], "The packaged ICU data is not the trimmed data.")
         temporary_archive.chmod(0o755)
         # Only the completed public runtime enters output_dir; staging stays private.
         require(not final.exists(), "An existing release archive must not be overwritten.")
