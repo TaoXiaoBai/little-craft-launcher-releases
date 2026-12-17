@@ -2,8 +2,8 @@
 """Build and inspect the Windows runtime bundle without executing Windows code.
 
 The native bootstrap and this reader share the bounded v1 RCDATA index.  This
-module deliberately uses only the Python standard library so the publication
-gate also runs on the Linux release runner.
+module uses the standard library for historical ZIP payloads. Compact test
+payloads require the pinned zstandard package on the inspecting runner.
 """
 
 import argparse
@@ -22,6 +22,8 @@ import zlib
 MAGIC = b"LCLQT_BUNDLE_V1\x00"
 HEADER = struct.Struct("<16sIIQII32s")
 RECORD = struct.Struct("<IQ32s")
+ZSTD_MAGIC = bytes.fromhex("28b52ffd")
+COMPACT_BUDGET_BYTES = 25_000_000
 MAX_PAYLOAD = 512 * 1024 * 1024
 MAX_EXPANDED = 1024 * 1024 * 1024
 MAX_INDEX = 16 * 1024 * 1024
@@ -308,9 +310,56 @@ def _zip_inventory(data, capture=(), capture_limits=None):
     return records, captured
 
 
+def _zstd():
+    try:
+        import zstandard
+    except ImportError as error:
+        raise BundleError("Install zstandard==0.25.0 for compact Windows bundles") from error
+    return zstandard
+
+
+def _expand_payload(data):
+    if not data.startswith(ZSTD_MAGIC):
+        return data
+    zstd = _zstd()
+    try:
+        params = zstd.get_frame_parameters(data)
+        _require(0 < params.content_size <= MAX_PAYLOAD
+                 and params.window_size <= MAX_PAYLOAD and not params.dict_id,
+                 "Invalid compact runtime frame bounds")
+        result = zstd.ZstdDecompressor().decompress(data, allow_extra_data=False)
+        _require(len(result) == params.content_size, "Compact runtime size mismatch")
+        return result
+    except zstd.ZstdError as error:
+        raise BundleError("Cannot decompress compact runtime frame") from error
+
+
+def compact_payload(payload, tag):
+    """Repack entries as stored ZIP, then compress that unchanged inventory."""
+    data = _data(payload, MAX_PAYLOAD)
+    expected, unused = _runtime(data, tag)
+    raw = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_STORED) as destination:
+            for old in source.infolist():
+                entry = zipfile.ZipInfo(old.filename, old.date_time)
+                entry.external_attr = old.external_attr
+                entry.create_system = old.create_system
+                with source.open(old) as input_file, destination.open(entry, "w") as output_file:
+                    while block := input_file.read(1024 * 1024):
+                        _require(raw.tell() + len(block) <= MAX_PAYLOAD,
+                                 "Expanded ZIP exceeds its size bound")
+                        output_file.write(block)
+    _require(raw.tell() <= MAX_PAYLOAD, "Expanded ZIP exceeds its size bound")
+    encoded = _zstd().ZstdCompressor(level=19, write_checksum=True).compress(raw.getbuffer())
+    actual, unused = _runtime(encoded, tag)
+    _require(actual == expected, "Compact repack changed the runtime inventory")
+    return encoded
+
+
 def _runtime(data, tag):
     _require(0 < len(data) <= MAX_PAYLOAD, "Runtime payload exceeds its bound")
-    records, captured = _zip_inventory(data, REQUIRED_FILES & {
+    records, captured = _zip_inventory(_expand_payload(data), REQUIRED_FILES & {
         ENTRYPOINT, "SUPPORTING_MATERIALS.zip", "runtime-manifest.json", "SHA256SUMS.txt"})
     _require(REQUIRED_FILES <= records.keys()
              and all(records[name]["size"] > 0 for name in REQUIRED_FILES), "Runtime payload is incomplete")
@@ -624,13 +673,16 @@ class _PE:
 def inspect_bundle(exe, tag):
     """Validate the complete outer PE, index, runtime ZIP and metadata."""
     _tag(tag)
-    pe = _PE(_data(exe, MAX_EXE))
+    exe_data = _data(exe, MAX_EXE)
+    pe = _PE(exe_data)
     if explicit_privileges_required(tag):
         pe.require_as_invoker_manifest()
     imports = pe.imports()
     resources = pe.resources()
     index = parse_index(resources[INDEX_RESOURCE], tag)
     payload = resources[PAYLOAD_RESOURCE]
+    if payload.startswith(ZSTD_MAGIC):
+        _require(len(exe_data) <= COMPACT_BUDGET_BYTES, "Compact Windows EXE exceeds 25 MB")
     _require(len(payload) == index["payload_size"]
              and hashlib.sha256(payload).hexdigest() == index["payload_sha256"], "Embedded runtime payload hash differs from index")
     records, manifest = _runtime(payload, tag)
@@ -659,6 +711,10 @@ def main(argv=None):
     create.add_argument("--payload", type=Path, required=True)
     create.add_argument("--tag", required=True)
     create.add_argument("--output", type=Path, required=True)
+    compact = commands.add_parser("compact-payload")
+    compact.add_argument("--payload", type=Path, required=True)
+    compact.add_argument("--tag", required=True)
+    compact.add_argument("--output", type=Path, required=True)
     inspect = commands.add_parser("inspect")
     inspect.add_argument("--exe", type=Path, required=True)
     inspect.add_argument("--tag", required=True)
@@ -673,6 +729,11 @@ def main(argv=None):
                 stream.write(value)
             result = parse_index(value, args.tag)
             result.pop("files")
+        elif args.command == "compact-payload":
+            value = compact_payload(args.payload, args.tag)
+            with args.output.open("xb") as stream:
+                stream.write(value)
+            result = {"payload_size": len(value), "payload_sha256": hashlib.sha256(value).hexdigest()}
         elif args.command == "inspect":
             result = inspect_bundle(args.exe, args.tag)
         else:
