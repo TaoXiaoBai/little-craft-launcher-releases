@@ -321,6 +321,13 @@ if ($bundleRequired) {
         'Extract this entire archive to a writable directory and run mclauncher-qt.exe.',
         "The downloaded ZIP contains one mclauncher-qt.exe with its runtime embedded.`nExtract that EXE and run it; the full runtime is prepared in a per-user cache.`nThis does not change signing or SmartScreen reputation.`n`nFor compatible Qt library replacement or direct access to these materials, run:`n  mclauncher-qt.exe --extract-runtime <fresh-directory>`nKeep the extracted runtime DLLs and plugin/QML directories together, replace`ncompatible Qt libraries while closed, then run the extracted inner EXE directly.")
 }
+# Compact packing is test-only until all publication verifiers have the pinned decoder.
+$compactBundle = $bundleRequired -and $env:LCL_TEST_COMPACT_BUNDLE -ceq '1'
+if ($compactBundle) {
+    $zstdLicenseDir = NewDirectory (Join-Path $legal 'licenses/zstd')
+    CopyVerified (Join-Path $PSScriptRoot 'licenses/zstd-1.5.7-BSD.txt') (Join-Path $zstdLicenseDir 'LICENSE.txt')
+    $notice += "`nThe standalone bootstrap includes Zstandard 1.5.7 under the BSD license; see licenses/zstd/LICENSE.txt.`n"
+}
 NewText (Join-Path $legal 'README.txt') $notice
 CopyLegalTree $legal $payload
 [IO.Compression.ZipFile]::CreateFromDirectory($legal, (Join-Path $payload 'SUPPORTING_MATERIALS.zip'), [IO.Compression.CompressionLevel]::Optimal, $false)
@@ -479,7 +486,12 @@ if ($bundleRequired) {
     $bundleSmoke = Ordinary (Join-Path $PSScriptRoot 'smoke-windows-bundle.ps1')
     $bundleSource = Ordinary (Join-Path $native 'windows-bundle') $true
     $bundleIndex = Join-Path $stage 'windows-bundle.index'
-    RunProgram $python @($bundleTools, 'create-index', '--payload', $archivePath, '--tag', $VersionTag, '--output', $bundleIndex) 'bundle-index' 5
+    $embeddedPayload = $archivePath
+    if ($compactBundle) {
+        $embeddedPayload = Join-Path $stage 'windows-runtime.zst'
+        RunProgram $python @($bundleTools, 'compact-payload', '--payload', $archivePath, '--tag', $VersionTag, '--output', $embeddedPayload) 'bundle-compression' 5
+    }
+    RunProgram $python @($bundleTools, 'create-index', '--payload', $embeddedPayload, '--tag', $VersionTag, '--output', $bundleIndex) 'bundle-index' 5
     $null = Ordinary $bundleIndex
     $cmake = Ordinary (Join-Path $native '.tools/Qt/Tools/CMake_64/bin/cmake.exe')
     $ninja = Ordinary (Join-Path $native '.tools/Qt/Tools/Ninja/ninja.exe')
@@ -489,7 +501,7 @@ if ($bundleRequired) {
         "-DCMAKE_CXX_COMPILER=$(CMakePath (Ordinary (Join-Path $mingw 'bin/g++.exe')))",
         "-DCMAKE_RC_COMPILER=$(CMakePath (Ordinary (Join-Path $mingw 'bin/windres.exe')))",
         '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF',
-        '-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF', "-DMCL_BUNDLE_PAYLOAD=$(CMakePath $archivePath)",
+        '-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF', "-DMCL_BUNDLE_PAYLOAD=$(CMakePath $embeddedPayload)",
         "-DMCL_BUNDLE_INDEX=$(CMakePath $bundleIndex)", "-DMCL_BUNDLE_RELEASE_TAG=$VersionTag")
     RunProgram $cmake $configure 'bundle-configure' 5 @{ PATH = $toolPath }
     RunProgram $cmake @('--build', $bundleBuild, '--parallel', '2') 'bundle-build' 10 @{ PATH = $toolPath }
@@ -507,7 +519,7 @@ if ($bundleRequired) {
     if (@(Get-ChildItem -LiteralPath $bundleExtracted -Recurse -Force).Count -ne 1) { throw 'The single-executable ZIP contains extra files.' }
     RunProgram $pwsh @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $bundleSmoke,
         '-Executable', (Ordinary (Join-Path $bundleExtracted 'mclauncher-qt.exe')),
-        '-PayloadDirectory', $payload, '-PayloadSha256', (Hash $archivePath),
+        '-PayloadDirectory', $payload, '-PayloadSha256', (Hash $embeddedPayload),
         '-StageDirectory', $stage, '-LogDirectory', $logs) 'bundle-independent-smoke' 15
     VerifyExtraction
 }

@@ -30,6 +30,11 @@ on:
         description: 'Test runs only (windows or linux, never published): full private commit SHA to build instead of the tag or default branch'
         required: false
         type: string
+      compact_windows_test:
+        description: 'Try the 25 MB Windows package; requires platform=windows and an explicit private source_commit; never publishes'
+        required: false
+        type: boolean
+        default: false
 
 env:
   MCL_TELEMETRY_ENDPOINT: ${{ vars.TELEMETRY_ENDPOINT }}
@@ -80,9 +85,13 @@ jobs:
           SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
           VERSION_TAG: ${{ inputs.tag }}
           REQUESTED_COMMIT: ${{ inputs.source_commit }}
+          COMPACT_WINDOWS_TEST: ${{ inputs.compact_windows_test }}
           PLATFORM: ${{ inputs.platform || 'both' }}
         run: |
           set -euo pipefail
+          if [[ "$COMPACT_WINDOWS_TEST" == 'true' && ( "$PLATFORM" != 'windows' || ! "$REQUESTED_COMMIT" =~ ^[0-9a-f]{40}$ ) ]]; then
+            echo 'Compact testing requires platform=windows and a full private source_commit.'; exit 1
+          fi
           if [[ -n "$REQUESTED_COMMIT" ]]; then
             # A chosen commit is for checking a fix on one platform. A published
             # release always comes from the tag or the default branch.
@@ -197,11 +206,22 @@ jobs:
           restore-keys: qt-6.8.3-public-source-archives-
           enableCrossOsArchive: true
 
+      - name: Prepare pinned compact bundle verifier for this test
+        if: inputs.compact_windows_test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --disable-pip-version-check --only-binary=:all: 'zstandard==0.25.0'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot install the pinned compact verifier.' }
+          python -m unittest discover -s builder/.github/scripts -p 'test_compact_windows_bundle.py'
+          if ($LASTEXITCODE -ne 0) { throw 'Compact bundle validation tests failed.' }
+
       - name: Build, test and package Windows privately
         id: windows-package
         shell: pwsh
         env:
           VERSION_TAG: ${{ inputs.tag }}
+          LCL_TEST_COMPACT_BUNDLE: ${{ inputs.compact_windows_test && '1' || '0' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $logs = Join-Path $env:RUNNER_TEMP 'private-build-logs'
