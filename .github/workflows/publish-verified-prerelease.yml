@@ -153,6 +153,10 @@ jobs:
           path: release-tools
           persist-credentials: false
 
+      - name: Prepare pinned Windows bundle decoder
+        run: |
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: 'zstandard==0.25.0'
+
       - name: Prepare static AppImage inspection
         if: ${{ inputs.tag != 'v1.0.0-pre.4' }}
         run: |

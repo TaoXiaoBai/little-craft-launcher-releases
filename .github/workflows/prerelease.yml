@@ -206,8 +206,9 @@ jobs:
           restore-keys: qt-6.8.3-public-source-archives-
           enableCrossOsArchive: true
 
-      - name: Prepare pinned compact bundle verifier for this test
-        if: inputs.compact_windows_test
+      - name: Prepare pinned compact bundle verifier
+        id: compact-verifier
+        if: inputs.compact_windows_test || (inputs.tag == 'v1.0.0-pre.21' && !inputs.source_commit && !inputs.source_ref)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -221,7 +222,7 @@ jobs:
         shell: pwsh
         env:
           VERSION_TAG: ${{ inputs.tag }}
-          LCL_TEST_COMPACT_BUNDLE: ${{ inputs.compact_windows_test && '1' || '0' }}
+          LCL_COMPACT_BUNDLE: ${{ steps.compact-verifier.outcome == 'success' && '1' || '0' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $logs = Join-Path $env:RUNNER_TEMP 'private-build-logs'
@@ -1038,6 +1039,10 @@ jobs:
         with:
           path: release-tools
           persist-credentials: false
+
+      - name: Prepare pinned Windows bundle decoder
+        run: |
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: 'zstandard==0.25.0'
 
       - name: Prepare static AppImage inspection
         run: |
