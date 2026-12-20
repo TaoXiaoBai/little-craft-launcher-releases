@@ -321,8 +321,8 @@ if ($bundleRequired) {
         'Extract this entire archive to a writable directory and run mclauncher-qt.exe.',
         "The downloaded ZIP contains one mclauncher-qt.exe with its runtime embedded.`nExtract that EXE and run it; the full runtime is prepared in a per-user cache.`nThis does not change signing or SmartScreen reputation.`n`nFor compatible Qt library replacement or direct access to these materials, run:`n  mclauncher-qt.exe --extract-runtime <fresh-directory>`nKeep the extracted runtime DLLs and plugin/QML directories together, replace`ncompatible Qt libraries while closed, then run the extracted inner EXE directly.")
 }
-# Compact packing is test-only until all publication verifiers have the pinned decoder.
-$compactBundle = $bundleRequired -and $env:LCL_TEST_COMPACT_BUNDLE -ceq '1'
+# Only the workflow selects compact packaging; legacy tags keep their ZIP path.
+$compactBundle = $bundleRequired -and $env:LCL_COMPACT_BUNDLE -ceq '1'
 if ($compactBundle) {
     $zstdLicenseDir = NewDirectory (Join-Path $legal 'licenses/zstd')
     CopyVerified (Join-Path $PSScriptRoot 'licenses/zstd-1.5.7-BSD.txt') (Join-Path $zstdLicenseDir 'LICENSE.txt')
